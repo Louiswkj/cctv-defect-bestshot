@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>管网缺陷图片去重 · Best-Shot</title>
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<style>
+  :root {
+    --brand: #ff9500;
+    --brand-dark: #e68600;
+    --bg: #f7f7f9;
+    --card: #ffffff;
+    --text: #2c2c2e;
+    --text-sub: #8e8e93;
+    --line: #e5e5ea;
+    --ok: #34c759;
+    --danger: #ff3b30;
+    --purple: #5e5ce6;
+    --blue: #30b0c7;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); min-height: 100vh;
+  }
+  header {
+    background: var(--card); border-bottom: 1px solid var(--line);
+    padding: 14px 24px; display: flex; align-items: center; gap: 10px;
+    position: sticky; top: 0; z-index: 10;
+  }
+  header svg.logo { width: 22px; height: 22px; color: var(--brand); flex: none; }
+  header h1 { font-size: 17px; font-weight: 600; }
+  header .endpoint {
+    margin-left: auto; font-size: 12px; color: var(--text-sub);
+    font-family: "SF Mono", Menlo, monospace;
+  }
+  header .navlink {
+    margin-left: 16px; font-size: 13px; color: var(--brand); text-decoration: none;
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  header .navlink:hover { text-decoration: underline; }
+  header .navlink svg { width: 13px; height: 13px; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 60px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px; margin-bottom: 16px;
+  }
+  .card h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
+  .card h2 svg { width: 16px; height: 16px; color: var(--brand); flex: none; }
+  .card h2 .sub { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--text-sub); }
+
+  /* 上传区 */
+  #drop {
+    border: 2px dashed var(--line); border-radius: 12px;
+    padding: 32px 16px; text-align: center; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  #drop:hover, #drop.over { border-color: var(--brand); background: #fff8ef; }
+  #drop svg { width: 36px; height: 36px; color: var(--brand); margin-bottom: 10px; }
+  #drop p { color: var(--text-sub); font-size: 13px; line-height: 1.7; }
+  #drop p strong { color: var(--text); }
+  #fileInput { display: none; }
+
+  /* 已选缩略图：一行固定 10 张 */
+  #thumbs { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+  #thumbs .thumb { position: relative; width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #f2f2f7; }
+  #thumbs .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #thumbs .thumb .no {
+    position: absolute; left: 4px; top: 4px; background: rgba(0,0,0,.62);
+    color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  #thumbs .thumb .rm {
+    position: absolute; right: 4px; top: 4px; width: 18px; height: 18px;
+    background: rgba(0,0,0,.62); border: none; border-radius: 50%;
+    color: #fff; font-size: 11px; line-height: 18px; cursor: pointer; padding: 0;
+  }
+  #thumbs .thumb .rm:hover { background: var(--danger); }
+  @media (max-width: 720px) { #thumbs { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+  .thumb-empty { color: var(--text-sub); font-size: 12px; margin-top: 10px; display: none; }
+
+  /* 可选输入 */
+  .manifest-row {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 14px; padding: 10px 12px; background: #fafafa;
+    border: 1px solid var(--line); border-radius: 10px; font-size: 13px;
+  }
+  .manifest-row .m-label { color: var(--text); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+  .manifest-row .m-label svg { width: 14px; height: 14px; color: var(--brand); }
+  .manifest-row .m-hint { color: var(--text-sub); font-size: 12px; }
+  .manifest-row .m-file {
+    display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text);
+    background: rgba(255,149,0,.12); border-radius: 999px; padding: 3px 10px; max-width: 100%;
+  }
+  .manifest-row .m-file.show { display: inline-flex; }
+  .manifest-row .m-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+  .manifest-row .m-file button {
+    border: none; background: none; color: var(--text-sub); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px;
+  }
+  .manifest-row .m-file button:hover { color: var(--danger); }
+  .manifest-row .m-pick {
+    margin-left: auto; border: 1px solid var(--line); background: #fff; color: var(--text);
+    border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer;
+  }
+  .manifest-row .m-pick:hover { border-color: var(--brand); color: var(--brand); }
+  .manifest-row .m-check {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--text); cursor: pointer; user-select: none;
+    border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 12px;
+  }
+  .manifest-row .m-check:hover { border-color: var(--brand); }
+  .manifest-row .m-check input { accent-color: var(--brand); width: 14px; height: 14px; cursor: pointer; }
+  #manifestInput { display: none; }
+
+  /* 参数与操作 */
+  .params { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 16px; }
+  .params label { font-size: 13px; color: var(--text-sub); display: flex; flex-direction: column; gap: 6px; }
+  .params input {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    font-size: 14px; width: 150px; background: #fff; color: var(--text);
+  }
+  .params input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 2px rgba(255,149,0,.15); }
+  .actions { margin-top: 18px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  button.primary {
+    background: var(--brand); color: #fff; border: none; border-radius: 10px;
+    padding: 11px 28px; font-size: 15px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  button.primary:hover { background: var(--brand-dark); }
+  button.primary:disabled { background: var(--line); color: var(--text-sub); cursor: not-allowed; }
+  button.secondary {
+    background: #fff; color: var(--text-sub); border: 1px solid var(--line);
+    border-radius: 10px; padding: 11px 18px; font-size: 14px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  button.secondary:hover { color: var(--brand); border-color: var(--brand); }
+  button.secondary.danger:hover { color: var(--danger); border-color: var(--danger); }
+  button.secondary:disabled { opacity: .5; cursor: not-allowed; }
+  button.secondary svg { width: 14px; height: 14px; }
+  .hint { font-size: 12px; color: var(--text-sub); }
+  .spin {
+    width: 14px; height: 14px; border: 2px solid #fff; border-top-color: transparent;
+    border-radius: 50%; display: inline-block; animation: r .7s linear infinite;
+  }
+  @keyframes r { to { transform: rotate(360deg); } }
+
+  /* 结果概览 */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .stat {
+    background: #fafafa; border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .stat .num { font-size: 26px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .stat .num.brand { color: var(--brand-dark); }
+  .stat .num.ok { color: var(--ok); }
+  .stat .lab { margin-top: 4px; font-size: 12px; color: var(--text-sub); }
+  .stat .sub { margin-top: 2px; font-size: 11px; color: var(--text-sub); }
+  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stat .num { font-size: 22px; } }
+
+  .drop-line-row { margin-top: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .drop-line {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-sub);
+  }
+  .drop-chip {
+    display: inline-flex; align-items: center; gap: 5px; border-radius: 999px;
+    padding: 3px 10px; background: #f2f2f7; color: var(--text); font-variant-numeric: tabular-nums;
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  .drop-chip:hover { background: rgba(255,149,0,.18); color: var(--brand-dark); }
+  .btn-view-dropped {
+    margin-left: auto; border: 1px solid rgba(255,149,0,.45); background: rgba(255,149,0,.10);
+    color: var(--brand-dark); border-radius: 999px; padding: 5px 12px; font-size: 12px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .btn-view-dropped:hover { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .btn-view-dropped svg { width: 13px; height: 13px; }
+  .btn-view-dropped[hidden] { display: none; }
+  .drop-chip b { font-weight: 600; }
+  .drop-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-sub); }
+  .drop-chip.r-exact .dot { background: #5e5ce6; }
+  .drop-chip.r-static .dot { background: #30b0c7; }
+  .drop-chip.r-merged .dot { background: var(--brand); }
+  .drop-chip.r-error .dot { background: var(--danger); }
+
+  /* Best-Shot 画廊 */
+  .gallery { margin-top: 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+  .cluster {
+    background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    display: flex; flex-direction: column; transition: box-shadow .15s, border-color .15s;
+  }
+  .cluster:hover { border-color: rgba(255,149,0,.55); box-shadow: 0 6px 20px rgba(0,0,0,.07); }
+  .cluster .cimg { position: relative; aspect-ratio: 16 / 9; background: #141416; cursor: zoom-in; overflow: hidden; }
+  .cluster .cimg img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s ease; }
+  .cluster .cimg:hover img { transform: scale(1.03); }
+  .cluster .cimg .cid {
+    position: absolute; left: 8px; top: 8px; font-size: 12px; font-weight: 700;
+    color: #fff; background: rgba(255,149,0,.94); border-radius: 8px; padding: 3px 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cluster .cimg .best-badge {
+    position: absolute; right: 8px; top: 8px; font-size: 11px; color: #fff;
+    background: var(--ok); border-radius: 6px; padding: 2px 7px;
+  }
+  .cluster .cimg .mile {
+    position: absolute; right: 8px; bottom: 8px; font-size: 11px; color: #fff;
+    background: rgba(0,0,0,.62); border-radius: 6px; padding: 2px 7px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cluster .cbody { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .cluster .ctop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cluster .label-main {
+    font-size: 12px; font-weight: 600; color: #fff; background: var(--brand);
+    border-radius: 6px; padding: 2px 8px;
+  }
+  .cluster .drift {
+    font-size: 11px; color: var(--purple); background: rgba(94,92,230,.1);
+    border-radius: 6px; padding: 2px 7px;
+  }
+  .cluster .frames {
+    font-size: 12px; color: var(--text-sub); font-variant-numeric: tabular-nums;
+  }
+  .cluster .frames b { color: var(--text); font-weight: 600; }
+  .cluster .rep {
+    font-size: 12px; color: var(--text-sub); line-height: 1.45;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .cluster .rep b { color: var(--text); font-weight: 500; }
+  .cluster .labels-drift { display: flex; flex-wrap: wrap; gap: 5px; }
+  .cluster .labels-drift .lchip {
+    font-size: 11px; background: #f2f2f7; color: var(--text-sub); border-radius: 999px;
+    padding: 2px 8px; font-variant-numeric: tabular-nums;
+  }
+  .cluster .labels-drift .lchip:first-child { background: rgba(255,149,0,.12); color: var(--brand-dark); }
+  .cluster .scoreline {
+    display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
+  }
+  .cluster .scoreline b { color: var(--text); font-weight: 600; }
+  .cardbars { display: flex; flex-direction: column; gap: 5px; padding-top: 8px; border-top: 1px solid #f0f0f2; }
+  .cb { display: grid; grid-template-columns: 64px 1fr 34px; gap: 8px; align-items: center; font-size: 11px; color: var(--text-sub); }
+  .cb .bar { height: 6px; background: #f0f0f2; border-radius: 999px; overflow: hidden; }
+  .cb .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--brand), var(--brand-dark)); border-radius: 999px; }
+  .cb .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+
+  /* 剔除明细 */
+  details.dropped { margin-top: 18px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+  details.dropped summary {
+    cursor: pointer; padding: 11px 14px; font-size: 13px; font-weight: 500; color: var(--text);
+    background: #fafafa; user-select: none; list-style: none; display: flex; align-items: center; gap: 8px;
+  }
+  details.dropped summary::-webkit-details-marker { display: none; }
+  details.dropped summary .arrow { width: 12px; height: 12px; color: var(--text-sub); transition: transform .15s; }
+  details.dropped[open] summary .arrow { transform: rotate(90deg); }
+  details.dropped summary .cnt { color: var(--text-sub); font-weight: 400; }
+  .drop-table-wrap { max-height: 360px; overflow: auto; border-top: 1px solid var(--line); }
+  .drop-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .drop-table th {
+    text-align: left; font-weight: 500; color: var(--text-sub); padding: 8px 12px;
+    background: #fafafa; position: sticky; top: 0; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  .drop-table td { padding: 7px 12px; border-top: 1px solid #f0f0f2; vertical-align: top; }
+  .drop-table tr:hover td { background: #fffaf3; }
+  .drop-table td.mono { font-family: "SF Mono", Menlo, monospace; font-size: 11px; word-break: break-all; }
+  .drop-table td.reason { white-space: nowrap; }
+  .drop-table .rbadge {
+    display: inline-block; font-size: 11px; border-radius: 999px; padding: 1px 8px; background: #f2f2f7; color: var(--text-sub);
+  }
+  .drop-table .rbadge.exact { background: rgba(94,92,230,.12); color: #4b49c9; }
+  .drop-table .rbadge.static { background: rgba(48,176,199,.14); color: #1d8fa5; }
+  .drop-table .rbadge.merged { background: rgba(255,149,0,.13); color: var(--brand-dark); }
+  .drop-table .rbadge.error { background: rgba(255,59,48,.12); color: var(--danger); }
+  .drop-table td.ts { white-space: nowrap; color: var(--text-sub); font-variant-numeric: tabular-nums; }
+
+  /* 图片查看器 */
+  .viewer {
+    position: fixed; inset: 0; z-index: 300; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.76); padding: 24px;
+  }
+  .viewer.open { display: flex; }
+  .viewer .stage { display: flex; flex-direction: column; align-items: center; max-width: 100%; max-height: 100%; }
+  .viewer img {
+    max-width: min(88vw, 1180px); max-height: 74vh; border-radius: 12px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45); background: #111; display: block; object-fit: contain;
+  }
+  .viewer .vbar {
+    margin-top: 12px; display: flex; align-items: center; gap: 10px;
+    color: #fff; font-size: 13px; background: rgba(28,28,30,.84);
+    padding: 7px 16px; border-radius: 999px; white-space: nowrap; max-width: 88vw;
+  }
+  .viewer .vbar .vname { max-width: 48vw; overflow: hidden; text-overflow: ellipsis; }
+  .viewer .vbar .vtag { font-size: 11px; background: var(--brand); color: #fff; padding: 2px 8px; border-radius: 999px; }
+  .viewer .vbar .vinfo { color: rgba(255,255,255,.68); font-size: 12px; }
+  .viewer .vbar .vcount { color: rgba(255,255,255,.65); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .viewer .vclose, .viewer .vnav {
+    position: fixed; width: 40px; height: 40px; border-radius: 50%; border: none;
+    background: rgba(255,255,255,.16); color: #fff; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s, transform .15s;
+  }
+  .viewer .vclose:hover, .viewer .vnav:hover { background: var(--brand); }
+  .viewer .vclose svg, .viewer .vnav svg { width: 20px; height: 20px; }
+  .viewer .vclose { top: 18px; right: 18px; }
+  .viewer .vnav.prev { left: 18px; top: 50%; transform: translateY(-50%); }
+  .viewer .vnav.next { right: 18px; top: 50%; transform: translateY(-50%); }
+  .viewer .vnav:hover { transform: translateY(-50%) scale(1.06); }
+  .viewer .vnav[hidden] { display: none; }
+
+  /* 被剔除图片弹窗 */
+  .modal {
+    position: fixed; inset: 0; z-index: 210; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.66); padding: 20px;
+  }
+  .modal.open { display: flex; }
+  .modal .mpanel {
+    background: var(--bg); border-radius: 14px; width: min(1040px, 100%);
+    max-height: 88vh; display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,.4);
+  }
+  .modal .mhead {
+    padding: 14px 18px; background: var(--card); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .modal .mhead h3 { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .modal .mhead h3 svg { width: 16px; height: 16px; color: var(--brand); }
+  .modal .mhead .msub { font-size: 12px; color: var(--text-sub); font-weight: 400; }
+  .modal .mhead .mclose {
+    margin-left: auto; width: 32px; height: 32px; border-radius: 50%; border: none;
+    background: #f2f2f7; color: var(--text-sub); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .modal .mhead .mclose:hover { background: var(--danger); color: #fff; }
+  .modal .mhead .mclose svg { width: 16px; height: 16px; }
+  .modal .mfilters { padding: 10px 18px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; }
+  .modal .mfilters .fbtn {
+    border: 1px solid var(--line); background: #fff; color: var(--text-sub);
+    border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+  .modal .mfilters .fbtn:hover { border-color: var(--brand); color: var(--brand); }
+  .modal .mfilters .fbtn.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .modal .mbody { padding: 16px 18px 20px; overflow: auto; }
+  .modal .dgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .modal .ditem {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .modal .ditem .dimg { position: relative; aspect-ratio: 16 / 9; background: #141416; cursor: zoom-in; overflow: hidden; }
+  .modal .ditem .dimg img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .modal .ditem .dimg:hover img { transform: scale(1.03); transition: transform .2s; }
+  .modal .ditem .dimg .dno {
+    position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.62); color: #fff;
+    font-size: 10px; padding: 1px 6px; border-radius: 8px; font-variant-numeric: tabular-nums;
+  }
+  .modal .ditem .dimg .dph {
+    display: flex; align-items: center; justify-content: center; height: 100%;
+    color: var(--text-sub); font-size: 12px;
+  }
+  .modal .ditem .dinfo { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 5px; }
+  .modal .ditem .dname {
+    font-family: "SF Mono", Menlo, monospace; font-size: 11px; color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .modal .ditem .drow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .modal .ditem .dts { font-size: 11px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
+  .modal .ditem .dref { font-size: 11px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modal .ditem .rbadge { font-size: 10px; }
+  .modal .dempty { color: var(--text-sub); font-size: 13px; text-align: center; padding: 40px 0; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%);
+    background: rgba(0,0,0,.82); color: #fff; padding: 10px 20px;
+    border-radius: 20px; font-size: 13px; display: none; z-index: 99;
+    max-width: 86vw; text-align: center;
+  }
+  #toast.err { background: rgba(255,59,48,.92); }
+  .empty { color: var(--text-sub); font-size: 13px; padding: 20px 0; text-align: center; grid-column: 1 / -1; }
+
+  @media (max-width: 720px) {
+    header { padding: 12px 14px; flex-wrap: wrap; }
+    header .endpoint { display: none; }
+    header .navlink { margin-left: 0; }
+    .manifest-row .m-pick, .manifest-row .m-check { margin-left: 0; }
+    .actions { align-items: stretch; }
+    .actions .hint { flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <svg class="logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+  <h1>管网缺陷图片去重 · Best-Shot</h1>
+  <span class="endpoint">POST /v1/images/dedup</span>
+</header>
+
+<main>
+  <div class="card">
+    <h2>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+      上传连续帧图片
+      <span class="sub" id="selInfo"></span>
+    </h2>
+    <div id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+      <p><strong>点击选择</strong>、拖拽图片到这里，或直接 <strong>Ctrl/⌘ + V</strong> 粘贴截图</p>
+      <p>支持多选；同一处缺陷的多帧按里程串成一条链，每处物理缺陷只保留一张 Best-Shot</p>
+    </div>
+    <input type="file" id="fileInput" accept="image/*" multiple>
+    <div id="thumbs"></div>
+    <div class="thumb-empty" id="thumbEmpty">还没有选择图片</div>
+
+    <div class="manifest-row">
+      <span class="m-label">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        检测信息 JSON（可选）
+      </span>
+      <span class="m-hint">含里程 distance_m / 类别 defect_types / 置信度 confidence / 框 boxes，键为文件名或像素 MD5</span>
+      <span class="m-file" id="manifestFile"><span id="manifestName"></span><button type="button" id="manifestRemove" title="移除检测信息">×</button></span>
+      <button type="button" class="m-pick" id="manifestPick">选择 JSON</button>
+      <input type="file" id="manifestInput" accept=".json,application/json">
+    </div>
+
+    <div class="manifest-row">
+      <span class="m-label">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        里程来源
+      </span>
+      <span class="m-hint">默认从图片左下角 OSD「距离: X.XXM」自动识别里程；关闭后回退帧序号</span>
+      <label class="m-check" title="关闭后不再调用 OCR 识别图片 OSD 里程">
+        <input type="checkbox" id="useOsd" checked>
+        从 OSD 识别里程
+      </label>
+    </div>
+
+    <div class="params">
+      <label title="相邻帧里程差超过此值另起一条链（米）">里程差阈值 max_delta_m
+        <input type="number" id="maxDelta" value="1.2" min="0" step="0.1">
+      </label>
+      <label title="外观距离超过此值不并链（0~1）">外观阈值 max_appear
+        <input type="number" id="maxAppear" value="0.30" min="0" max="1" step="0.05">
+      </label>
+      <label title="与上一保留帧 MAD 低于该值视为像素级重复帧">重复帧阈值 dedup_mad
+        <input type="number" id="dedupMad" value="0.6" min="0" step="0.1">
+      </label>
+    </div>
+
+    <div class="actions">
+      <button class="primary" id="btnRun" disabled>
+        <span id="btnRunText">开始去重</span>
+      </button>
+      <button class="secondary danger" id="btnClear">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        清空
+      </button>
+      <button class="secondary" id="btnZip" disabled title="调用同一接口以 zip 格式下载所有 Best-Shot">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        下载代表图 ZIP
+      </button>
+      <span class="hint" id="runHint">去重流程：像素重复剔除 → 里程链跟踪 → 两阶段择优（粗排 × 评分卡）→ 错误类型收敛</span>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      去重结果
+      <span class="sub" id="resultSub"></span>
+    </h2>
+    <div class="stats" id="stats"></div>
+    <div class="drop-line-row">
+      <div class="drop-line" id="dropLine"></div>
+      <button type="button" class="btn-view-dropped" id="btnViewDropped" hidden title="弹窗查看被剔除的图片">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        查看被剔除图片 <span id="btnViewDroppedCnt"></span>
+      </button>
+    </div>
+    <div class="gallery" id="gallery"></div>
+    <details class="dropped" id="droppedBox">
+      <summary>
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        <span id="dropTitle">被剔除图片明细</span>
+        <span class="cnt" id="dropCount"></span>
+      </summary>
+      <div class="drop-table-wrap">
+        <table class="drop-table">
+          <thead><tr><th>文件名</th><th>里程</th><th>剔除原因</th><th>归入代表帧</th></tr></thead>
+          <tbody id="dropBody"></tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+</main>
+
+<div class="viewer" id="viewer">
+  <div class="stage">
+    <img id="viewerImg" alt="">
+    <div class="vbar">
+      <span class="vtag" id="viewerTag"></span>
+      <span class="vname" id="viewerName"></span>
+      <span class="vinfo" id="viewerInfo"></span>
+      <span class="vcount" id="viewerCount"></span>
+    </div>
+  </div>
+  <button class="vclose" id="viewerClose" title="关闭 (Esc)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+  <button class="vnav prev" id="viewerPrev" title="上一张 (←)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+  <button class="vnav next" id="viewerNext" title="下一张 (→)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+</div>
+
+<div class="modal" id="dropModal">
+  <div class="mpanel">
+    <div class="mhead">
+      <h3>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        被剔除的图片 <span class="msub" id="modalSub"></span>
+      </h3>
+      <button type="button" class="mclose" id="modalClose" title="关闭 (Esc)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="mfilters" id="modalFilters"></div>
+    <div class="mbody"><div class="dgrid" id="modalGrid"></div></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const dropEl = $('drop'), fileInput = $('fileInput'), thumbsEl = $('thumbs');
+const manifestInput = $('manifestInput');
+const btnRun = $('btnRun'), btnClear = $('btnClear'), btnZip = $('btnZip');
+const toast = $('toast');
+
+// 前端最长等待接口时间：默认 30 分钟；可用 ?api_wait_ms=1800000 覆盖（单位毫秒）
+const API_WAIT_MS = (() => {
+  const v = Number(new URLSearchParams(location.search).get('api_wait_ms'));
+  return Number.isFinite(v) && v >= 1000 ? v : 30 * 60 * 1000;
+})();
+async function fetchWithWait(url, options, onTick) {
+  const ctl = new AbortController();
+  const started = Date.now();
+  const timer = setTimeout(() => ctl.abort(), API_WAIT_MS);
+  const ticker = onTick ? setInterval(() => onTick(Math.floor((Date.now() - started) / 1000)), 1000) : null;
+  try {
+    return await fetch(url, { ...(options || {}), signal: ctl.signal });
+  } catch (e) {
+    if (ctl.signal.aborted && e && e.name === 'AbortError') {
+      throw new Error('等待接口超过 ' + Math.round(API_WAIT_MS / 1000) + ' 秒，已停止等待');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (ticker) clearInterval(ticker);
+  }
+}
+
+const REASON_META = {
+  exact_dup:    { label: '像素重复帧', cls: 'exact',  cond: '与上一保留帧 MAD 低于 dedup_mad（导出重复双帧）' },
+  chain_merged: { label: '链内合并',   cls: 'merged', cond: '同一里程链内画面相同，归入评分更高的代表帧' },
+  read_error:   { label: '读取失败',   cls: 'error',  cond: '图片无法解码' },
+};
+const CARD_LABEL = { sharpness: '清晰度', box_fit: '框贴合', completeness: '完整度', exposure: '曝光', position: '位置' };
+const SRC_LABEL = { osd: 'OSD识别', det_json: '检测框', seq: '帧序号' };
+
+const state = {
+  files: [],           // {file, url}
+  det: null,           // 检测信息 JSON 对象
+  detName: '',
+  result: null,
+  viewerImgs: [],
+  viewerIdx: -1,
+  viewerRestore: null,
+  modalImgs: [],
+  modalFilter: 'all',
+  running: false,
+};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtSec(sec) {
+  return (Number.isFinite(sec) ? sec : 0).toFixed(1) + ' 秒';
+}
+function toastMsg(msg, isErr, ms) {
+  toast.textContent = msg;
+  toast.className = isErr ? 'err' : '';
+  toast.style.display = 'block';
+  clearTimeout(toastMsg._t);
+  toastMsg._t = setTimeout(() => { toast.style.display = 'none'; }, ms || 2800);
+}
+function reasonBase(reason) {
+  const r = String(reason || '');
+  if (r.startsWith('exact_dup')) return 'exact_dup';
+  if (r.startsWith('chain_merged')) return 'chain_merged';
+  if (r.startsWith('read_error')) return 'read_error';
+  return '';
+}
+function fmtNum(v, d) {
+  const n = Number(v);
+  return isFinite(n) ? n.toFixed(d) : '-';
+}
+
+/* ---------------- 文件选择 ---------------- */
+function addFiles(fileList) {
+  const list = Array.from(fileList || []);
+  let added = 0, skipped = 0;
+  for (const f of list) {
+    if (!f.type.startsWith('image/') && !/\.(jpe?g|png|webp|bmp|gif)$/i.test(f.name)) { skipped++; continue; }
+    const dup = state.files.some(e => e.file.name === f.name && e.file.size === f.size && e.file.lastModified === f.lastModified);
+    if (dup) { skipped++; continue; }
+    state.files.push({ file: f, url: URL.createObjectURL(f) });
+    added++;
+  }
+  renderThumbs();
+  if (skipped > 0) toastMsg('已忽略 ' + skipped + ' 个重复或非图片文件');
+  return added;
+}
+function renderThumbs() {
+  thumbsEl.innerHTML = '';
+  state.files.forEach((entry, i) => {
+    const d = document.createElement('div');
+    d.className = 'thumb';
+    d.title = entry.file.name;
+    const img = document.createElement('img');
+    img.src = entry.url;
+    img.alt = entry.file.name;
+    img.loading = 'lazy';
+    const no = document.createElement('span');
+    no.className = 'no';
+    no.textContent = i + 1;
+    const rm = document.createElement('button');
+    rm.className = 'rm';
+    rm.type = 'button';
+    rm.title = '移除该图片';
+    rm.textContent = '×';
+    rm.addEventListener('click', ev => {
+      ev.stopPropagation();
+      URL.revokeObjectURL(entry.url);
+      state.files.splice(i, 1);
+      renderThumbs();
+    });
+    d.append(img, no, rm);
+    thumbsEl.appendChild(d);
+  });
+  $('thumbEmpty').style.display = state.files.length ? 'none' : 'block';
+  $('selInfo').textContent = state.files.length ? ('已选 ' + state.files.length + ' 张') : '';
+  if (!state.running) btnRun.disabled = state.files.length === 0;
+}
+
+function setDet(obj, name) {
+  state.det = obj || null;
+  state.detName = obj ? (name || '检测信息 JSON') : '';
+  if (obj) {
+    $('manifestName').textContent = state.detName;
+    $('manifestFile').classList.add('show');
+    $('manifestPick').textContent = '更换 JSON';
+  } else {
+    $('manifestFile').classList.remove('show');
+    $('manifestPick').textContent = '选择 JSON';
+    manifestInput.value = '';
+  }
+}
+
+function clearAll() {
+  if (state.running) return;
+  state.files.forEach(e => URL.revokeObjectURL(e.url));
+  state.files = [];
+  setDet(null);
+  state.result = null;
+  state.viewerImgs = [];
+  state.viewerRestore = null;
+  state.modalImgs = [];
+  state.modalFilter = 'all';
+  closeViewer();
+  closeDropModal();
+  thumbsEl.innerHTML = '';
+  renderThumbs();
+  $('resultCard').style.display = 'none';
+  $('gallery').innerHTML = '';
+  $('dropBody').innerHTML = '';
+  $('droppedBox').open = false;
+  $('btnViewDropped').hidden = true;
+  btnZip.disabled = true;
+  $('maxDelta').value = '1.2';
+  $('maxAppear').value = '0.30';
+  $('dedupMad').value = '0.6';
+  $('useOsd').checked = true;
+  $('dropLine').innerHTML = '';
+  $('resultSub').textContent = '';
+  $('dropTitle').textContent = '被剔除图片明细';
+  $('dropCount').textContent = '';
+}
+
+/* ---------------- 启动/拖拽/粘贴 ---------------- */
+dropEl.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
+['dragenter', 'dragover'].forEach(ev => dropEl.addEventListener(ev, e => {
+  e.preventDefault(); e.stopPropagation(); dropEl.classList.add('over');
+}));
+['dragleave', 'drop'].forEach(ev => dropEl.addEventListener(ev, e => {
+  e.preventDefault(); e.stopPropagation(); dropEl.classList.remove('over');
+}));
+dropEl.addEventListener('drop', e => {
+  if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
+});
+document.addEventListener('paste', e => {
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  const files = [];
+  const now = Date.now();
+  let k = 0;
+  for (const it of items) {
+    if (it.kind === 'file' && it.type.startsWith('image/')) {
+      const f = it.getAsFile();
+      if (f) {
+        const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        files.push(new File([f], 'pasted_' + now + '_' + (++k) + '.' + ext, { type: f.type }));
+      }
+    }
+  }
+  if (files.length) { e.preventDefault(); addFiles(files); toastMsg('已粘贴 ' + files.length + ' 张图片'); }
+});
+
+$('manifestPick').addEventListener('click', () => manifestInput.click());
+manifestInput.addEventListener('change', () => {
+  const f = manifestInput.files && manifestInput.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const obj = JSON.parse(r.result);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('需要 JSON 对象');
+      setDet(obj, f.name);
+      toastMsg('已载入检测信息');
+    } catch (err) {
+      toastMsg('JSON 解析失败: ' + err.message, true);
+    }
+  };
+  r.readAsText(f);
+  manifestInput.value = '';
+});
+$('manifestRemove').addEventListener('click', () => setDet(null));
+btnClear.addEventListener('click', clearAll);
+
+/* ---------------- 请求接口 ---------------- */
+function buildFormData(withZip) {
+  const fd = new FormData();
+  state.files.forEach(e => fd.append('images', e.file, e.file.name));
+  if (state.det) fd.append('det_json', JSON.stringify(state.det));
+  fd.append('max_delta_m', String(parseFloat($('maxDelta').value) || 0));
+  fd.append('max_appear', String(parseFloat($('maxAppear').value) || 0));
+  fd.append('dedup_mad', String(parseFloat($('dedupMad').value) || 0));
+  fd.append('use_osd_mileage', $('useOsd').checked ? 'true' : 'false');
+  fd.append('format', withZip ? 'zip' : 'json');
+  return fd;
+}
+
+async function run(format) {
+  if (state.running || !state.files.length) return;
+  state.running = true;
+  const runStarted = performance.now();
+  let lastElapsedSec = null;
+  btnRun.disabled = true;
+  btnClear.disabled = true;
+  btnZip.disabled = true;
+  btnRun.innerHTML = '<span class="spin"></span><span id="btnRunText">正在去重…</span>';
+  $('runHint').textContent = '正在上传并处理 ' + state.files.length + ' 张图片，请稍候…';
+  try {
+    const resp = await fetchWithWait('/v1/images/dedup', { method: 'POST', body: buildFormData(format === 'zip') }, sec => {
+      $('runHint').textContent = '正在上传并处理 ' + state.files.length + ' 张图片，已等待 ' + sec + 's…';
+      const t = $('btnRunText');
+      if (t) t.textContent = '正在去重… ' + sec + 's';
+    });
+    if (format === 'zip') {
+      if (!resp.ok) {
+        let msg = 'HTTP ' + resp.status;
+        try { const j = await resp.json(); msg = j.message || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      lastElapsedSec = (performance.now() - runStarted) / 1000;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'best_shots.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      toastMsg('已下载 best_shots.zip（' + blob.size + ' B，耗时 ' + fmtSec(lastElapsedSec) + '）');
+    } else {
+      const text = await resp.text();
+      let data;
+      try { data = JSON.parse(text); } catch (_) { throw new Error('接口返回非 JSON：' + text.slice(0, 160)); }
+      if (!resp.ok || data.code !== 0) throw new Error(data.message || ('HTTP ' + resp.status));
+      lastElapsedSec = (performance.now() - runStarted) / 1000;
+      state.result = data.data;
+      renderResult(data.data, lastElapsedSec);
+      const s = data.data.summary || {};
+      toastMsg('去重完成：' + (s.total_images || 0) + ' 张 → ' + (s.defects || 0) + ' 处缺陷（压缩率 ' + (s.compression_rate || 0) + '%，耗时 ' + fmtSec(lastElapsedSec) + '）', false, 3600);
+    }
+  } catch (err) {
+    toastMsg('去重失败：' + err.message, true, 4200);
+  } finally {
+    state.running = false;
+    btnRun.innerHTML = '<span id="btnRunText">开始去重</span>';
+    btnRun.disabled = state.files.length === 0;
+    btnClear.disabled = false;
+    btnZip.disabled = !state.result;
+    $('runHint').textContent = (lastElapsedSec != null ? '上次运行耗时 ' + fmtSec(lastElapsedSec) + '；' : '') +
+      '去重流程：像素重复剔除 → 里程链跟踪 → 两阶段择优（粗排 × 评分卡）→ 错误类型收敛';
+  }
+}
+btnRun.addEventListener('click', () => run('json'));
+btnZip.addEventListener('click', () => run('zip'));
+
+/* ---------------- 结果渲染 ---------------- */
+function renderResult(data, elapsedSec) {
+  const s = data.summary || {};
+  const defects = data.defects || [];
+  const dropped = data.dropped || [];
+  const images = data.images || [];
+  $('resultCard').style.display = 'block';
+  $('resultSub').textContent = '共 ' + (s.total_images || 0) + ' 张 → ' + (s.unique_frames || 0) + ' 个唯一画面 → ' + defects.length + ' 处缺陷' +
+    (s.drift_defects ? ' · 类别漂移 ' + s.drift_defects + ' 处' : '') +
+    (elapsedSec != null ? ' · 耗时 ' + fmtSec(elapsedSec) : (s.elapsed_seconds != null ? ' · 耗时 ' + fmtSec(s.elapsed_seconds) : ''));
+  $('stats').innerHTML =
+    '<div class="stat"><div class="num">' + (s.total_images || 0) + '</div><div class="lab">输入图片</div><div class="sub">上传原始张数</div></div>' +
+    '<div class="stat"><div class="num">' + (s.unique_frames || 0) + '</div><div class="lab">唯一画面帧</div><div class="sub">剔除像素重复后</div></div>' +
+    '<div class="stat"><div class="num brand">' + (s.defects != null ? s.defects : defects.length) + '</div><div class="lab">缺陷处数</div><div class="sub">每处缺陷保留 1 张 Best-Shot</div></div>' +
+    '<div class="stat"><div class="num ok">' + (s.compression_rate != null ? s.compression_rate : 0) + '%</div><div class="lab">压缩率</div><div class="sub">1 - 缺陷数 / 输入总数</div></div>';
+
+  const reasons = [
+    ['exact_dup', s.exact_duplicates || 0, 'r-exact'],
+    ['chain_merged', s.chain_merged || 0, 'r-merged'],
+    ['read_error', s.read_error || 0, 'r-error'],
+  ];
+  $('dropLine').innerHTML = '剔除统计：' + reasons.map(([k, v, cls]) => {
+    const meta = REASON_META[k] || { label: k };
+    return '<span class="drop-chip ' + cls + '" data-reason="' + k + '" title="点击弹窗查看该类图片：' + esc(meta.cond || '') + '"><span class="dot"></span>' + esc(meta.label) + ' <b>' + v + '</b></span>';
+  }).join('');
+  $('btnViewDropped').hidden = dropped.length === 0;
+  $('btnViewDroppedCnt').textContent = '（' + dropped.length + ' 张）';
+
+  const imgByDid = {};
+  images.forEach(im => { imgByDid[im.defect_id] = im; });
+
+  state.viewerImgs = [];
+  const viewerIdxByDid = {};
+  const gal = $('gallery');
+  gal.innerHTML = '';
+  defects.forEach(def => {
+    const im = imgByDid[def.defect_id];
+    const src = im ? ('data:' + (im.content_type || 'image/jpeg') + ';base64,' + im.data_base64) : '';
+    const bs = def.best_shot || {};
+    const tag = '缺陷 D' + String(def.defect_id).padStart(2, '0');
+    const srcLabel = SRC_LABEL[def.mileage_source] || '';
+    if (src) {
+      viewerIdxByDid[def.defect_id] = state.viewerImgs.length;
+      state.viewerImgs.push({
+        src,
+        name: bs.name || (im && im.name) || '',
+        tag,
+        info: (def.final_type || '未分类') + ' · ' + (bs.distance_m != null ? bs.distance_m + 'm' : '无里程') + (srcLabel ? '（' + srcLabel + '）' : '') + ' · ' + (def.frame_count || 0) + ' 帧 → 1 张',
+      });
+    }
+    const multi = def.type_votes && Object.keys(def.type_votes).length > 1;
+    const votes = multi ? Object.entries(def.type_votes).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(' / ') : '';
+    const voteChips = multi ? Object.entries(def.type_votes).map(([k, v]) =>
+      '<span class="lchip">' + esc(k) + ' ×' + Math.round(v * 100) + '%</span>'
+    ).join('') : '';
+    let mileTxt = '无里程';
+    if (def.mileage_start != null) {
+      mileTxt = (def.mileage_end != null && Math.abs(def.mileage_end - def.mileage_start) > 0.001)
+        ? ('里程 ' + fmtNum(def.mileage_start, 2) + '~' + fmtNum(def.mileage_end, 2) + 'm')
+        : ('里程 ' + fmtNum(def.mileage_start, 2) + 'm');
+    }
+    const cardVals = bs.card || {};
+    const bars = Object.keys(CARD_LABEL).map(k => {
+      const v = Number(cardVals[k] || 0);
+      return '<div class="cb"><span>' + CARD_LABEL[k] + '</span><div class="bar"><i style="width:' + Math.round(Math.max(0, Math.min(1, v)) * 100) + '%"></i></div><span class="v">' + v.toFixed(2) + '</span></div>';
+    }).join('');
+
+    const card = document.createElement('div');
+    card.className = 'cluster';
+    card.innerHTML =
+      '<div class="cimg" data-did="' + def.defect_id + '" title="点击查看大图">' +
+        (src ? '<img src="' + src + '" alt="' + esc(tag) + ' Best-Shot" loading="lazy">' : '<div class="empty">无代表图</div>') +
+        '<span class="cid">' + tag + '</span>' +
+        '<span class="best-badge">BEST-SHOT</span>' +
+        '<span class="mile" title="' + esc((srcLabel || '里程来源未知') + '：' + mileTxt) + '">' + esc(mileTxt + (srcLabel ? ' · ' + srcLabel : '')) + '</span>' +
+      '</div>' +
+      '<div class="cbody">' +
+        '<div class="ctop"><span class="label-main">' + esc(def.final_type || '未分类') + '</span>' +
+          (multi ? '<span class="drift" title="跨帧类别已收敛：' + esc(votes) + '">含漂移 · 已收敛</span>' : '') +
+          '<span class="frames"><b>' + (def.frame_count || 0) + '</b> 帧 → <b>1</b> 张</span></div>' +
+        '<div class="rep" title="代表帧：' + esc(bs.name || '-') + '">代表帧：<b>' + esc(bs.name || '-') + '</b></div>' +
+        (voteChips ? '<div class="labels-drift" title="链内类别投票（含跨帧漂移）">' + voteChips + '</div>' : '') +
+        '<div class="scoreline">' +
+          '<span>粗排 <b>' + fmtNum(bs.coarse_score, 3) + '</b></span>' +
+          '<span>评分卡 <b>' + fmtNum(bs.card_score, 3) + '</b></span>' +
+          '<span>里程来源 <b>' + esc(srcLabel || '无') + '</b></span>' +
+        '</div>' +
+        '<div class="cardbars">' + bars + '</div>' +
+      '</div>';
+    gal.appendChild(card);
+  });
+  if (!defects.length) gal.innerHTML = '<div class="empty">没有生成任何缺陷链</div>';
+  state._viewerIdxByDid = viewerIdxByDid;
+
+  $('dropTitle').textContent = '被剔除图片明细';
+  $('dropCount').textContent = dropped.length ? '（' + dropped.length + ' 张）' : '（0 张）';
+  const body = $('dropBody');
+  body.innerHTML = dropped.map(d => {
+    const rb = reasonBase(d.reason);
+    const meta = REASON_META[rb] || { label: rb || '其他', cls: '' };
+    return '<tr>' +
+      '<td class="mono">' + esc(d.name) + '</td>' +
+      '<td class="ts">' + (d.distance_m != null ? esc(fmtNum(d.distance_m, 2)) + 'm' : '-') + '</td>' +
+      '<td class="reason"><span class="rbadge ' + meta.cls + '" title="' + esc(meta.cond || '') + '">' + esc(meta.label) + '</span> <span style="color:var(--text-sub);font-size:11px">' + esc(d.reason || '') + '</span></td>' +
+      '<td class="mono">' + esc(d.kept_ref || '-') + '</td>' +
+    '</tr>';
+  }).join('');
+  $('droppedBox').open = false;
+  $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* ---------------- 查看器 ---------------- */
+const viewer = $('viewer'), viewerImg = $('viewerImg');
+function openViewer(idx) {
+  if (!state.viewerImgs.length) return;
+  state.viewerIdx = (idx + state.viewerImgs.length) % state.viewerImgs.length;
+  renderViewer();
+  viewer.classList.add('open');
+}
+function renderViewer() {
+  const im = state.viewerImgs[state.viewerIdx];
+  if (!im) return;
+  viewerImg.src = im.src;
+  viewerImg.alt = im.name || '';
+  $('viewerTag').textContent = im.tag || '';
+  $('viewerName').textContent = im.name || '';
+  $('viewerInfo').textContent = im.info || '';
+  $('viewerCount').textContent = (state.viewerIdx + 1) + ' / ' + state.viewerImgs.length;
+  const multi = state.viewerImgs.length > 1;
+  $('viewerPrev').hidden = !multi;
+  $('viewerNext').hidden = !multi;
+}
+function closeViewer() {
+  viewer.classList.remove('open');
+  state.viewerIdx = -1;
+  if (state.viewerRestore) {
+    state.viewerImgs = state.viewerRestore.imgs;
+    state.viewerIdx = state.viewerRestore.idx;
+    state.viewerRestore = null;
+  }
+}
+$('gallery').addEventListener('click', e => {
+  const hit = e.target.closest('.cimg');
+  if (!hit) return;
+  const did = parseInt(hit.dataset.did, 10);
+  const idx = state._viewerIdxByDid ? state._viewerIdxByDid[did] : -1;
+  if (idx != null && idx >= 0) openViewer(idx);
+});
+$('viewerClose').addEventListener('click', closeViewer);
+$('viewerPrev').addEventListener('click', () => openViewer(state.viewerIdx - 1));
+$('viewerNext').addEventListener('click', () => openViewer(state.viewerIdx + 1));
+viewer.addEventListener('click', e => { if (e.target === viewer) closeViewer(); });
+
+/* ---------------- 被剔除图片弹窗 ---------------- */
+const dropModal = $('dropModal');
+function buildDroppedItems() {
+  const dropped = (state.result && state.result.dropped) || [];
+  const byName = {};
+  state.files.forEach(e => { byName[e.file.name] = e.url; });
+  const lookupSrc = name => {
+    if (byName[name]) return byName[name];
+    const m = /^(.*)_\d+(\.[^.]+)?$/.exec(name || '');
+    if (m) {
+      const base = m[1] + (m[2] || '');
+      if (byName[base]) return byName[base];
+    }
+    return '';
+  };
+  return dropped.map((d, i) => {
+    const rb = reasonBase(d.reason);
+    const meta = REASON_META[rb] || { label: rb || '其他', cls: '' };
+    return {
+      src: lookupSrc(d.name),
+      name: d.name,
+      tag: meta.label,
+      info: (d.distance_m != null ? d.distance_m + 'm · ' : '') + (d.reason || '') + ' · 归入 ' + (d.kept_ref || '-'),
+      seq: i + 1,
+      rb: rb || 'other',
+      meta,
+      distance_m: d.distance_m,
+      drop_reason: d.reason || '',
+      kept_ref: d.kept_ref || '-',
+    };
+  });
+}
+function renderDropModal(filter) {
+  const items = buildDroppedItems();
+  const counts = { all: items.length };
+  items.forEach(it => { counts[it.rb] = (counts[it.rb] || 0) + 1; });
+  const tabs = [['all', '全部']].concat(
+    Object.keys(REASON_META).map(k => [k, REASON_META[k].label])
+  ).filter(([k]) => (counts[k] || 0) > 0 || k === 'all');
+  const cur = filter && (counts[filter] || 0) > 0 ? filter : 'all';
+  state.modalFilter = cur;
+  $('modalFilters').innerHTML = tabs.map(([k, label]) =>
+    '<button type="button" class="fbtn' + (k === cur ? ' active' : '') + '" data-filter="' + k + '">' +
+      esc(label) + ' <b>' + (counts[k] || 0) + '</b></button>'
+  ).join('');
+  const shown = cur === 'all' ? items : items.filter(it => it.rb === cur);
+  state.modalImgs = shown;
+  $('modalSub').textContent = '共 ' + items.length + ' 张' + (cur !== 'all' ? '，已筛选 ' + shown.length + ' 张' : '');
+  const grid = $('modalGrid');
+  const distTxt = it => (it.distance_m != null ? ' · ' + fmtNum(it.distance_m, 2) + 'm' : '');
+  grid.innerHTML = shown.length ? shown.map(it =>
+    '<div class="ditem" data-seq="' + it.seq + '">' +
+      '<div class="dimg" data-idx="' + it.seq + '" title="点击查看大图">' +
+        (it.src
+          ? '<img src="' + it.src + '" alt="' + esc(it.name) + '" loading="lazy">'
+          : '<div class="dph">无原图预览（读取失败或文件名不匹配）</div>') +
+        '<span class="dno">' + it.seq + '</span>' +
+      '</div>' +
+      '<div class="dinfo">' +
+        '<div class="dname" title="' + esc(it.name) + '">' + esc(it.name) + '</div>' +
+        '<div class="drow"><span class="rbadge ' + it.meta.cls + '" title="' + esc(it.meta.cond || '') + '">' + esc(it.meta.label) + '</span>' +
+          '<span class="dts">' + distTxt(it).replace(/^ · /, '') + '</span></div>' +
+        '<div class="dref" title="归入代表帧：' + esc(it.kept_ref) + '">归入：' + esc(it.kept_ref) + '</div>' +
+      '</div>' +
+    '</div>'
+  ).join('') : '<div class="dempty">该原因下没有图片</div>';
+}
+function openDropModal(filter) {
+  if (!state.result || !(state.result.dropped || []).length) return;
+  renderDropModal(filter || 'all');
+  dropModal.classList.add('open');
+}
+function closeDropModal() {
+  dropModal.classList.remove('open');
+}
+$('btnViewDropped').addEventListener('click', () => openDropModal('all'));
+$('dropLine').addEventListener('click', e => {
+  const chip = e.target.closest('.drop-chip[data-reason]');
+  if (chip) openDropModal(chip.dataset.reason);
+});
+$('modalClose').addEventListener('click', closeDropModal);
+dropModal.addEventListener('click', e => { if (e.target === dropModal) closeDropModal(); });
+$('modalFilters').addEventListener('click', e => {
+  const btn = e.target.closest('.fbtn');
+  if (btn) renderDropModal(btn.dataset.filter);
+});
+$('modalGrid').addEventListener('click', e => {
+  const hit = e.target.closest('.dimg');
+  if (!hit) return;
+  const it = state.modalImgs.find(x => x.seq === parseInt(hit.dataset.idx, 10));
+  if (!it || !it.src) return;
+  state.viewerRestore = { imgs: state.viewerImgs, idx: state.viewerIdx };
+  state.viewerImgs = state.modalImgs.filter(x => x.src).map(x => ({ src: x.src, name: x.name, tag: x.tag, info: x.info }));
+  openViewer(state.modalImgs.filter(x => x.src).indexOf(state.modalImgs.find(x => x.seq === it.seq)));
+});
+document.addEventListener('keydown', e => {
+  if (viewer.classList.contains('open')) {
+    if (e.key === 'Escape') closeViewer();
+    else if (e.key === 'ArrowLeft') openViewer(state.viewerIdx - 1);
+    else if (e.key === 'ArrowRight') openViewer(state.viewerIdx + 1);
+  } else if (dropModal.classList.contains('open') && e.key === 'Escape') {
+    closeDropModal();
+  }
+});
+
+renderThumbs();
+</script>
+</body>
+</html>
