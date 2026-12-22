@@ -39,6 +39,32 @@ python3 -m venv .venv
 - 健康检查：`http://127.0.0.1:8766/health`
 - 接口：`POST http://127.0.0.1:8766/v1/images/dedup`
 
+## 界面截图
+
+### 1. 上传连续帧与参数配置
+
+支持多选 / 拖拽 / `Ctrl/⌘ + V` 粘贴截图；默认开启从图片左下角 OSD 识别里程，可调里程差阈值 `max_delta_m`、外观阈值 `max_appear` 与重复阈值 `dedup_mad`。
+
+![上传连续帧与参数配置](docs/screenshot-upload.png)
+
+### 2. 去重结果总览、评分卡与剔除明细
+
+每处缺陷严格只保留一张 Best-Shot，卡片展示最终类别、代表帧、里程来源、粗排分与五维评分卡；下方折叠面板列出被剔除图片及原因（像素重复 / 链内合并 / 读取失败），便于追溯。
+
+![去重结果与剔除明细](docs/screenshot-result.png)
+
+### 3. 错误类型收敛与漂移留痕
+
+跨帧类别漂移的链在轨迹结束后用「多数投票 + 置信度加权」收敛为唯一类别，卡片上以「含漂移 · 已收敛」标签和投票占比保留漂移历史。
+
+![类别收敛与评分卡细节](docs/screenshot-scorecard.png)
+
+### 4. 批量真实数据效果
+
+129 张连续帧 → 65 个唯一画面 → 14 处缺陷，压缩率 89.1%，其中 8 处存在类别漂移并完成收敛。
+
+![批量去重结果概览](docs/screenshot-batch.png)
+
 ## 接口
 
 multipart 上传 `images`（可重复），可选 `det_json`（字符串）、`max_delta_m`、`max_appear`、`dedup_mad`、`format=json|zip`。
