@@ -15,3 +15,18 @@ env/
 
 # 系统文件
 .DS_Store
+
+# 部署打包产物
+*.tar.gz
+
+# 测试图片素材（体积大，不入库）
+img/
+
+# 本地运行产物（deploy.sh 试跑 / 页面导出）
+server.log
+server.pid
+result.html
+
+# 本地部署配置（服务器地址 / 密码，只提交 deploy.local.env.example）
+scripts/deploy.local.env
+deploy/ssh/*.local.env

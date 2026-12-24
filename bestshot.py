@@ -625,12 +625,15 @@ def run_pipeline(
     dedup_mad: float = DEFAULT_DEDUP_MAD,
     copy_images: bool = True,
     use_osd_mileage: bool = True,
+    no_filter: bool = False,
 ) -> dict:
     """运行完整去重流水线，返回结果 dict。
     里程来源优先级：det_json 显式里程 > OSD OCR 里程 > 帧序号兜底。
+    no_filter=True 时直通模式：不跑任何识别（OCR 里程、黄框提取、评分卡、
+    类型收敛），跳过像素重复剔除与链合并，每张可读图片原样输出，返回结构不变。
     """
     started = time.perf_counter()
-    det_map = det_json_obj if det_json_obj is not None else load_det_json(det_json_path)
+    det_map = (det_json_obj if det_json_obj is not None else load_det_json(det_json_path)) if not no_filter else {}
 
     paths = sorted(
         p for p in glob.glob(os.path.join(input_dir, "*"))
@@ -657,11 +660,17 @@ def run_pipeline(
             d.drop_reason = "read_error"
             dropped.append(d)
             continue
+        if no_filter:
+            # 直通模式：不做 OCR / 黄框 / 评分卡，里程用帧序号兜底，原样保留
+            obs = Observation(idx=idx, name=name, path=p,
+                              distance_m=float(idx), mileage_source="seq")
+            obs_all.append(obs)
+            continue
         md5 = content_md5(img)
         sharp, exposure, gray_small = compute_quality(img)
 
-        # 像素级重复帧剔除
-        if prev_gray is not None and roi_mad(gray_small, prev_gray) < dedup_mad:
+        # 像素级重复帧剔除（不过滤模式下跳过）
+        if not no_filter and prev_gray is not None and roi_mad(gray_small, prev_gray) < dedup_mad:
             d = Observation(idx=idx, name=name, path=p, md5=md5,
                             gray_small=gray_small, sharpness=sharp)
             d.drop_reason = f"exact_dup"
@@ -701,25 +710,50 @@ def run_pipeline(
         obs_all.append(obs)
 
     if not obs_all:
-        return {"summary": {"total_images": len(paths), "defects": 0}, "defects": [],
-                "dropped": [], "images": []}
+        return {
+            "summary": {
+                "total_images": len(paths), "unique_frames": 0, "defects": 0,
+                "exact_duplicates": 0, "chain_merged": 0,
+                "read_error": sum(1 for d in dropped if d.drop_reason == "read_error"),
+                "compression_rate": 0.0, "drift_defects": 0, "no_filter": no_filter,
+                "elapsed_seconds": round(time.perf_counter() - started, 2),
+            },
+            "defects": [],
+            "dropped": [{"name": d.name, "reason": d.drop_reason,
+                         "kept_ref": d.dup_of, "distance_m": d.distance_m}
+                        for d in sorted(dropped, key=lambda x: x.idx)],
+            "images": [],
+        }
 
-    # 只有相当比例帧拿到真实里程（OSD/det_json）时才启用里程引导，
-    # 全靠帧序号兜底时里程无物理意义，不能据此放宽外观门。
-    real_mileage_cnt = sum(1 for o in obs_all if o.mileage_source in ("det_json", "osd"))
-    mileage_guide = real_mileage_cnt >= max(1, len(obs_all) // 2)
-    chains = build_chains(obs_all, max_delta_m, max_appear, mileage_guide=mileage_guide)
+    if no_filter:
+        # 不过滤模式：每帧自成一链，跳过里程链合并与择优丢弃
+        chains = []
+        for o in obs_all:
+            ch = DefectChain(chain_id=len(chains) + 1, observations=[o],
+                             start_m=o.distance_m, end_m=o.distance_m)
+            o.chain_id = ch.chain_id
+            chains.append(ch)
+    else:
+        # 只有相当比例帧拿到真实里程（OSD/det_json）时才启用里程引导，
+        # 全靠帧序号兜底时里程无物理意义，不能据此放宽外观门。
+        real_mileage_cnt = sum(1 for o in obs_all if o.mileage_source in ("det_json", "osd"))
+        mileage_guide = real_mileage_cnt >= max(1, len(obs_all) // 2)
+        chains = build_chains(obs_all, max_delta_m, max_appear, mileage_guide=mileage_guide)
 
     defects: List[Dict[str, Any]] = []
     images: List[Dict[str, Any]] = []
     for ch in chains:
-        best = pick_best(ch)
-        for o in ch.observations:
-            if o is not best:
-                o.drop_reason = f"chain_merged(D{ch.chain_id:02d})"
-                o.dup_of = best.name
-                dropped.append(o)
-        final_type, weights, drift = converge_type(ch)
+        if no_filter:
+            best = ch.observations[0]
+            final_type, weights, drift = "未分类", {}, []
+        else:
+            best = pick_best(ch)
+            for o in ch.observations:
+                if o is not best:
+                    o.drop_reason = f"chain_merged(D{ch.chain_id:02d})"
+                    o.dup_of = best.name
+                    dropped.append(o)
+            final_type, weights, drift = converge_type(ch)
         ch.best, ch.final_type, ch.type_votes, ch.drift = best, final_type, weights, drift
 
         if copy_images:
@@ -767,6 +801,7 @@ def run_pipeline(
         "read_error": sum(1 for d in dropped if d.drop_reason == "read_error"),
         "compression_rate": round((1 - n_defects / total) * 100, 1) if total else 0.0,
         "drift_defects": sum(1 for d in defects if len(d["type_votes"]) > 1),
+        "no_filter": no_filter,
         "elapsed_seconds": round(time.perf_counter() - started, 2),
     }
     dropped_rows = [
@@ -793,6 +828,8 @@ def main() -> None:
     ap.add_argument("--no-copy", action="store_true")
     ap.add_argument("--no-osd-mileage", action="store_true",
                     help="关闭从图片 OSD 读取里程（默认开启，依赖 rapidocr-onnxruntime）")
+    ap.add_argument("--no-filter", action="store_true",
+                    help="不过滤任何图片：跳过像素重复剔除与链合并，每张可读图片各输出一张代表图")
     args = ap.parse_args()
     res = run_pipeline(
         input_dir=args.input, out_dir=args.out,
@@ -800,6 +837,7 @@ def main() -> None:
         max_delta_m=args.max_delta_m, max_appear=args.max_appear,
         dedup_mad=args.dedup_mad, copy_images=not args.no_copy,
         use_osd_mileage=not args.no_osd_mileage,
+        no_filter=args.no_filter,
     )
     with open(os.path.join(args.out, "result.json"), "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)

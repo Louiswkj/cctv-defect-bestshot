@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>API 文档 · Best-Shot</title>
+  <link rel="stylesheet" href="/swagger-ui/swagger-ui.css">
+  <style>
+    html, body { margin: 0; padding: 0; background: #fafafa; }
+    .topbar { background: #1f2937; color: #fff; padding: 10px 20px; font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; display: flex; gap: 16px; align-items: center; }
+    .topbar b { font-size: 15px; }
+    .topbar a { color: #93c5fd; text-decoration: none; }
+    .topbar a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <b>管网 CCTV 缺陷图片去重 · Best-Shot API</b>
+    <a href="/openapi.json" target="_blank">OpenAPI JSON</a>
+    <a href="/docs" target="_blank">Swagger UI</a>
+  </div>
+  <div id="swagger-ui"></div>
+  <script src="/swagger-ui/swagger-ui-bundle.js"></script>
+  <script src="/swagger-ui/swagger-ui-standalone-preset.js"></script>
+  <script>
+    window.onload = function () {
+      // 加载 openapi.json 并把 server 设为当前访问的主机，
+      // 这样部署到服务器后从任意机器打开，"Try it out" 都请求该服务器而非 127.0.0.1
+      fetch("/openapi.json").then(r => r.json()).then(spec => {
+        spec.servers = [{ url: window.location.origin, description: "当前服务" }];
+        SwaggerUIBundle({
+          spec: spec,
+          dom_id: "#swagger-ui",
+          deepLinking: true,
+          presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+          layout: "StandaloneLayout",
+          defaultModelsExpandDepth: 1,
+          tryItOutEnabled: true
+        });
+      });
+    };
+  </script>
+</body>
+</html>

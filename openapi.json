@@ -1,0 +1,366 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "管网 CCTV 缺陷图片去重 · Best-Shot",
+    "version": "1.1.0",
+    "description": "里程链跟踪 + 一处一报 Best-Shot 择优 + 错误类型收敛。\n\n两种过滤入口：\n- POST /v1/images/dedup：上传图片文件（multipart）或 base64/本地路径（JSON），返回每处缺陷一张代表图。\n- POST /v1/images/filter-urls：只传图片 http(s) 地址，服务端下载后按同一规则过滤，只返回地址清单，不回传图片字节。\n\n术语约定（两个接口通用）：\n- kept（保留）：经过“一处缺陷只留一张 Best-Shot”后保留下来的图片，每处缺陷严格一条；dedup 接口对应 defects[] / images[]，filter-urls 接口对应 kept[]。\n- dropped（剔除）：被判定为重复或无法使用的图片；filter-urls 对应 dropped[]，dedup 对应 dropped[]。剔除原因见 reason 字段。\n\n响应统一包裹为 {code, data}，出错时 code 为 HTTP 状态码并附 message。在线调试页：/docs。"
+  },
+  "servers": [
+    {"url": "http://127.0.0.1:8766", "description": "本地服务"}
+  ],
+  "tags": [
+    {"name": "页面", "description": "健康检查与文档入口"},
+    {"name": "去重", "description": "上传图片做去重与 Best-Shot 择优"},
+    {"name": "URL 过滤", "description": "按图片 URL 列表过滤，返回保留 / 剔除地址清单"}
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["页面"],
+        "summary": "健康检查",
+        "description": "用于存活探针与部署脚本的健康校验，正常返回 status=ok。",
+        "responses": {
+          "200": {
+            "description": "服务正常",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Envelope"}, "example": {"code": 0, "data": {"status": "ok"}}}}
+          }
+        }
+      }
+    },
+    "/v1/images/dedup": {
+      "post": {
+        "tags": ["去重"],
+        "summary": "图片去重 + Best-Shot + 错误类型收敛",
+        "description": "支持 multipart/form-data 与 application/json 两种请求体。\n\n处理流程：像素级重复帧剔除 → 按里程链把跨帧的同一处缺陷串成一条链 → 每条链只保留一张 Best-Shot（先粗排 quality × confidence × area，再用五维评分卡精排）→ 链内类别用“多数投票 + 置信度加权”收敛为唯一 final_type。\n\n里程来源优先级：det_json 显式里程 > 图片左下角 OSD OCR 识别里程 > 帧序号兜底。\n\nno_filter=true 时进入直通模式：跳过全部识别与去重，每张可读图片原样输出一张代表图。\n\n返回字段含义：defects[] / images[] 为 kept（每处缺陷保留的一张代表图），dropped[] 为被剔除的图片明细（像素重复帧 / 链内合并 / 读取失败）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {"type": "object", "required": ["images"], "properties": {
+                "images": {"type": "array", "items": {"type": "string", "format": "binary"}, "description": "图片文件，字段名可重复上传多张；支持 .jpg/.jpeg/.png/.webp/.bmp"},
+                "det_json": {"type": "string", "description": "检测信息 JSON 字符串，键为文件名或图片像素 MD5，值含 boxes / defect_types / confidence / distance_m / timestamp"},
+                "max_delta_m": {"type": "number", "default": 1.2, "description": "里程链最大里程差（米），相邻帧里程差超过该值则不并链"},
+                "max_appear": {"type": "number", "default": 0.30, "description": "外观距离阈值（0~1，越小越严格），超过该值判定不是同一处缺陷"},
+                "dedup_mad": {"type": "number", "default": 0.6, "description": "像素级重复帧 MAD 阈值，低于该值判为 exact_dup 直接剔除"},
+                "use_osd_mileage": {"type": "boolean", "default": true, "description": "是否从图片左下角 OSD“距离: X.XXM”OCR 识别里程；false 时回退帧序号"},
+                "no_filter": {"type": "boolean", "default": false, "description": "不过滤直通开关；true 时跳过识别、评分、去重，每张可读图片原样输出"},
+                "format": {"type": "string", "enum": ["json", "zip"], "default": "json", "description": "响应格式：json 返回 JSON（含 base64 代表图）；zip 返回包含全部代表图的 best_shots.zip 二进制流"}
+              }},
+              "encoding": {
+                "images": {"contentType": "image/jpeg, image/png, image/webp, image/bmp"}
+              }
+            },
+            "application/json": {
+              "schema": {"type": "object", "required": ["images"], "properties": {
+                "images": {"type": "array", "items": {"$ref": "#/components/schemas/ImageInput"}, "description": "图片数组，每项用 data_base64 或 path 提供图片内容"},
+                "det_json": {"oneOf": [{"type": "object"}, {"type": "string"}], "description": "检测信息，键为文件名或图片像素 MD5；传字符串时按 JSON 解析"},
+                "max_delta_m": {"type": "number", "default": 1.2, "description": "里程链最大里程差（米）"},
+                "max_appear": {"type": "number", "default": 0.30, "description": "外观距离阈值（0~1，越小越严格）"},
+                "dedup_mad": {"type": "number", "default": 0.6, "description": "像素级重复帧 MAD 阈值"},
+                "use_osd_mileage": {"type": "boolean", "default": true, "description": "是否从 OSD 识别里程"},
+                "no_filter": {"type": "boolean", "default": false, "description": "不过滤直通开关"},
+                "format": {"type": "string", "enum": ["json", "zip"], "default": "json", "description": "响应格式：json 或 zip"}
+              }},
+              "example": {
+                "images": [
+                  {"name": "frame_001.jpg", "data_base64": "<base64>"},
+                  {"name": "frame_002.jpg", "data_base64": "<base64>"}
+                ],
+                "max_delta_m": 1.2,
+                "max_appear": 0.30,
+                "dedup_mad": 0.6,
+                "use_osd_mileage": true,
+                "no_filter": false,
+                "format": "json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "去重结果（format=json）；format=zip 时返回 application/zip 二进制流。defects[]/images[] 是 kept（每处缺陷一张代表图），dropped[] 是被剔除的图片明细。",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Envelope"}, {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/DedupData"}}}]},
+                "example": {
+                  "code": 0,
+                  "data": {
+                    "summary": {
+                      "total_images": 129, "unique_frames": 65, "defects": 14,
+                      "exact_duplicates": 48, "chain_merged": 51, "read_error": 0,
+                      "compression_rate": 89.1, "drift_defects": 8,
+                      "no_filter": false, "elapsed_seconds": 12.34
+                    },
+                    "defects": [
+                      {
+                        "defect_id": 1, "final_type": "腐蚀",
+                        "type_votes": {"腐蚀": 0.77, "变形": 0.23},
+                        "drift": [{"name": "frame_012.jpg", "distance_m": 12.1, "types": ["变形"]}],
+                        "mileage_start": 11.8, "mileage_end": 12.6, "mileage_span": 0.8,
+                        "mileage_source": "osd", "frame_count": 3,
+                        "best_shot": {
+                          "name": "frame_013.jpg", "distance_m": 12.4,
+                          "coarse_score": 0.8, "card_score": 0.86,
+                          "card": {"sharpness": 0.91, "box_fit": 0.88, "completeness": 0.9, "exposure": 0.78, "position": 0.72},
+                          "card_reasons": {"sharpness": "Laplacian 方差 512 → 0.91", "box_fit": "主框面积 0.112 → 0.88"}
+                        }
+                      }
+                    ],
+                    "dropped": [
+                      {"name": "frame_011.jpg", "reason": "exact_dup", "kept_ref": "frame_010.jpg", "distance_m": 11.6},
+                      {"name": "frame_012.jpg", "reason": "chain_merged(D01)", "kept_ref": "frame_013.jpg", "distance_m": 12.1}
+                    ],
+                    "images": [
+                      {"defect_id": 1, "name": "defect_01_腐蚀.jpg", "content_type": "image/jpeg", "size": 48213, "data_base64": "<base64>"}
+                    ]
+                  }
+                }
+              },
+              "application/zip": {"schema": {"type": "string", "format": "binary", "description": "best_shots.zip，内含全部代表图"}}
+            }
+          },
+          "400": {"description": "images 不能为空", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Envelope"}, "example": {"code": 400, "message": "images 不能为空"}}}},
+          "500": {"description": "参数解析或处理异常", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Envelope"}, "example": {"code": 500, "message": "异常详情"}}}}
+        }
+      }
+    },
+    "/v1/images/filter-urls": {
+      "post": {
+        "tags": ["URL 过滤"],
+        "summary": "按图片 URL 列表过滤，返回保留 / 剔除地址清单",
+        "description": "服务端下载 urls 中的 http(s) 图片，沿用与 /v1/images/dedup 相同的去重规则，只返回地址清单，不回传图片字节。\n\n响应字段：\n- kept：保留清单，每处缺陷严格一条，含原地址、缺陷编号、最终类别、里程与评分；\n- dropped：剔除清单，含被剔除图片地址、剔除原因 reason，以及它归属的保留图地址 kept_url（下载失败时为空）；\n- summary：在常规统计上增加 input_urls（输入地址数）、download_errors（下载失败数）、kept（保留数）、dropped（剔除数）。\n\n限制：单张下载超时 30 秒、失败重试 1 次、单张上限 30MB。支持直接传 GitHub / Gitee 的 blob 网页链接，服务端自动转换为 raw 图片直链，并校验响应类型为图片。det_json 支持以完整 URL 为键。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "required": ["urls"], "properties": {
+                "urls": {"type": "array", "items": {"type": "string", "format": "uri"}, "description": "图片 http(s) 地址列表；支持 GitHub / Gitee blob 网页链接，服务端自动转 raw 直链"},
+                "det_json": {"type": "object", "description": "可选检测信息，键可为完整 URL 或文件名，结构同 /v1/images/dedup"},
+                "max_delta_m": {"type": "number", "default": 1.2, "description": "里程链最大里程差（米）"},
+                "max_appear": {"type": "number", "default": 0.30, "description": "外观距离阈值（0~1，越小越严格）"},
+                "dedup_mad": {"type": "number", "default": 0.6, "description": "像素级重复帧 MAD 阈值，低于该值判为 exact_dup 剔除"},
+                "use_osd_mileage": {"type": "boolean", "default": true, "description": "是否从图片左下角 OSD 识别里程"},
+                "no_filter": {"type": "boolean", "default": false, "description": "不过滤直通开关；true 时每个可下载地址都视为保留"}
+              }},
+              "example": {
+                "urls": [
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-972Z-aca7ac7a.jpg",
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-974Z-53eaaf98.jpg",
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-975Z-2d27a358.jpg",
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-975Z-b1aafb4d.jpg",
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-976Z-11bd1c9a.jpg",
+                  "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-977Z-fac85f10.png"
+                ],
+                "max_delta_m": 1.2,
+                "max_appear": 0.3,
+                "dedup_mad": 0.6,
+                "use_osd_mileage": true,
+                "no_filter": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "地址清单：kept 为保留（每处缺陷一张代表图）的地址，dropped 为被剔除的地址（重复帧 / 链内合并 / 读取或下载失败）。",
+            "content": {
+              "application/json": {
+                "schema": {"allOf": [{"$ref": "#/components/schemas/Envelope"}, {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/FilterUrlsData"}}}]},
+                "example": {
+                  "code": 0,
+                  "data": {
+                    "summary": {
+                      "total_images": 6, "input_urls": 6, "unique_frames": 3, "defects": 1,
+                      "exact_duplicates": 2, "chain_merged": 3, "read_error": 0,
+                      "download_errors": 0, "compression_rate": 83.3,
+                      "drift_defects": 0, "kept": 1, "dropped": 5,
+                      "no_filter": false, "elapsed_seconds": 6.12
+                    },
+                    "kept": [
+                      {
+                        "url": "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-975Z-2d27a358.jpg",
+                        "name": "clipboard-2026-12-21T02-47-29-975Z-2d27a358.jpg",
+                        "defect_id": 1, "final_type": "腐蚀", "distance_m": 12.4,
+                        "coarse_score": 0.8, "card_score": 0.86, "frame_count": 3
+                      }
+                    ],
+                    "dropped": [
+                      {
+                        "url": "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-972Z-aca7ac7a.jpg",
+                        "name": "clipboard-2026-12-21T02-47-29-972Z-aca7ac7a.jpg",
+                        "reason": "exact_dup",
+                        "kept_url": "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-975Z-2d27a358.jpg"
+                      },
+                      {
+                        "url": "https://gitee.com/nsn0530/img/blob/master/clipboard-2026-12-21T02-47-29-977Z-fac85f10.png",
+                        "name": "clipboard-2026-12-21T02-47-29-977Z-fac85f10.png",
+                        "reason": "download_error(HTTP Error 404)",
+                        "kept_url": ""
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {"description": "urls 不能为空", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Envelope"}, "example": {"code": 400, "message": "urls 不能为空"}}}},
+          "500": {"description": "参数解析或处理异常", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Envelope"}, "example": {"code": 500, "message": "异常详情"}}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Envelope": {
+        "type": "object",
+        "description": "统一响应外壳",
+        "properties": {
+          "code": {"type": "integer", "description": "业务码：0 表示成功；失败时为 HTTP 状态码（400/404/500）"},
+          "message": {"type": "string", "description": "失败时的错误说明，成功时通常不返回"},
+          "data": {"description": "成功时的业务数据，结构随接口不同"}
+        }
+      },
+      "ImageInput": {
+        "type": "object",
+        "description": "一张输入图片，data_base64 与 path 至少提供一个",
+        "properties": {
+          "name": {"type": "string", "description": "文件名，用于与 det_json 的键匹配以及结果展示；缺省为 image.jpg"},
+          "data_base64": {"type": "string", "description": "图片 base64，可带 data:image/...;base64, 前缀"},
+          "path": {"type": "string", "description": "服务端本地图片路径（服务与图片在同一台机器时使用）"}
+        }
+      },
+      "Summary": {
+        "type": "object",
+        "description": "统计摘要",
+        "properties": {
+          "total_images": {"type": "integer", "description": "输入图片总数；filter-urls 下等于输入 URL 数"},
+          "unique_frames": {"type": "integer", "description": "通过像素重复帧剔除后的唯一画面数"},
+          "defects": {"type": "integer", "description": "最终缺陷处数，等于保留的代表图数（kept 数）"},
+          "exact_duplicates": {"type": "integer", "description": "因与前一帧像素高度相似被判为重复而剔除的帧数（dropped 中 reason=exact_dup）"},
+          "chain_merged": {"type": "integer", "description": "因归入同一处缺陷里程链而被合并掉的帧数（dropped 中 reason=chain_merged(Dxx)）"},
+          "read_error": {"type": "integer", "description": "图片无法解码或读取失败的张数（dropped 中 reason=read_error）"},
+          "compression_rate": {"type": "number", "description": "压缩率百分比 = (1 - defects / total_images) × 100，保留 1 位小数；不过滤模式恒为 0"},
+          "drift_defects": {"type": "integer", "description": "链内类别发生过漂移、并由多数投票收敛的缺陷处数"},
+          "no_filter": {"type": "boolean", "description": "是否处于不过滤直通模式"},
+          "elapsed_seconds": {"type": "number", "description": "服务端处理耗时（秒）"},
+          "input_urls": {"type": "integer", "description": "仅 filter-urls：输入 URL 总数"},
+          "download_errors": {"type": "integer", "description": "仅 filter-urls：URL 下载失败数，这些地址会计入 dropped"},
+          "kept": {"type": "integer", "description": "仅 filter-urls：保留地址数，等于 kept 数组长度（= defects）"},
+          "dropped": {"type": "integer", "description": "仅 filter-urls：剔除地址数，等于 dropped 数组长度（= exact_duplicates + chain_merged + read_error + download_errors）"}
+        }
+      },
+      "ScoreCard": {
+        "type": "object",
+        "description": "五维评分卡明细，各维度取值范围 0~1，加权得到 card_score",
+        "properties": {
+          "sharpness": {"type": "number", "description": "清晰度（Laplacian 方差），权重 0.30"},
+          "box_fit": {"type": "number", "description": "框贴合：主检测框与缺陷区域贴合程度，权重 0.25"},
+          "completeness": {"type": "number", "description": "完整度：目标是否被画面边缘或 OSD 文字遮挡/裁切，权重 0.20"},
+          "exposure": {"type": "number", "description": "曝光：亮度是否适中、有无过曝欠曝，权重 0.15"},
+          "position": {"type": "number", "description": "位置：越靠近画面中心得分越高，权重 0.10"}
+        }
+      },
+      "BestShot": {
+        "type": "object",
+        "description": "该处缺陷保留的唯一代表帧",
+        "properties": {
+          "name": {"type": "string", "description": "代表帧原文件名"},
+          "distance_m": {"type": "number", "nullable": true, "description": "代表帧里程（米），无里程信息时为 null"},
+          "coarse_score": {"type": "number", "description": "粗排分 quality × confidence × area，用于初筛候选帧"},
+          "card_score": {"type": "number", "description": "精排五维评分卡加权总分（0~1）"},
+          "card": {"$ref": "#/components/schemas/ScoreCard"},
+          "card_reasons": {"type": "object", "additionalProperties": {"type": "string"}, "description": "各维度得分的可解释理由，键同 card"}
+        }
+      },
+      "DriftItem": {
+        "type": "object",
+        "description": "一次类别漂移记录",
+        "properties": {
+          "name": {"type": "string", "description": "发生漂移的帧文件名"},
+          "distance_m": {"type": "number", "nullable": true, "description": "该帧里程（米）"},
+          "types": {"type": "array", "items": {"type": "string"}, "description": "该帧当时的判读类别"}
+        }
+      },
+      "Defect": {
+        "type": "object",
+        "description": "一处缺陷（一条里程链）对应一条记录；不过滤模式下每张图一条",
+        "properties": {
+          "defect_id": {"type": "integer", "description": "缺陷编号，从 1 递增，与 images[].defect_id 对应"},
+          "final_type": {"type": "string", "description": "收敛后的最终类别（多数投票 + 置信度加权）；无类别时为 未分类"},
+          "type_votes": {"type": "object", "additionalProperties": {"type": "number"}, "description": "类别投票占比，如 {\"腐蚀\": 0.77, \"变形\": 0.23}"},
+          "drift": {"type": "array", "items": {"$ref": "#/components/schemas/DriftItem"}, "description": "类别漂移历史，按帧记录；无漂移时为空数组"},
+          "mileage_start": {"type": "number", "nullable": true, "description": "链首帧里程（米）"},
+          "mileage_end": {"type": "number", "nullable": true, "description": "链尾帧里程（米）"},
+          "mileage_span": {"type": "number", "description": "里程跨度（米）= mileage_end - mileage_start"},
+          "mileage_source": {"type": "string", "enum": ["det_json", "osd", "seq"], "description": "里程来源：det_json=请求显式里程，osd=图片左下角 OSD 识别，seq=帧序号兜底"},
+          "frame_count": {"type": "integer", "description": "该缺陷链包含的帧数"},
+          "best_shot": {"$ref": "#/components/schemas/BestShot"}
+        }
+      },
+      "DroppedRow": {
+        "type": "object",
+        "description": "被剔除的一张图片明细（kept 之外的部分）",
+        "properties": {
+          "name": {"type": "string", "description": "被剔除图片的文件名"},
+          "reason": {"type": "string", "description": "剔除原因：exact_dup=与前一帧像素重复；chain_merged(Dxx)=归入缺陷链 Dxx 的代表帧；read_error=图片无法解码"},
+          "kept_ref": {"type": "string", "description": "该帧最终归属的保留代表帧文件名；read_error 时为空字符串"},
+          "distance_m": {"type": "number", "nullable": true, "description": "该帧里程（米），无里程信息时为 null"}
+        }
+      },
+      "ImageOutput": {
+        "type": "object",
+        "description": "代表帧图片内容，与 defects 一一对应",
+        "properties": {
+          "defect_id": {"type": "integer", "description": "对应缺陷编号"},
+          "name": {"type": "string", "description": "输出文件名，形如 defect_{id:02d}_{final_type}{ext}"},
+          "content_type": {"type": "string", "description": "图片 MIME 类型：image/jpeg 或 image/png"},
+          "size": {"type": "integer", "description": "图片字节数"},
+          "data_base64": {"type": "string", "description": "图片内容的 base64 编码"}
+        }
+      },
+      "DedupData": {
+        "type": "object",
+        "description": "去重结果数据",
+        "properties": {
+          "summary": {"$ref": "#/components/schemas/Summary"},
+          "defects": {"type": "array", "items": {"$ref": "#/components/schemas/Defect"}, "description": "保留结果（kept）：每处缺陷一条，含代表帧与评分"},
+          "dropped": {"type": "array", "items": {"$ref": "#/components/schemas/DroppedRow"}, "description": "剔除明细（dropped）：像素重复帧、链内合并帧、读取失败图片"},
+          "images": {"type": "array", "items": {"$ref": "#/components/schemas/ImageOutput"}, "description": "代表帧图片内容，与 defects 顺序一一对应"}
+        }
+      },
+      "KeptItem": {
+        "type": "object",
+        "description": "保留的一条代表图（kept）：每处缺陷严格一条",
+        "properties": {
+          "url": {"type": "string", "description": "该代表图对应的原始图片地址"},
+          "name": {"type": "string", "description": "由 URL 末段推导的实际下载文件名"},
+          "defect_id": {"type": "integer", "description": "缺陷编号，从 1 递增"},
+          "final_type": {"type": "string", "description": "收敛后的最终类别；不过滤模式为 未分类"},
+          "distance_m": {"type": "number", "nullable": true, "description": "代表帧里程（米）"},
+          "coarse_score": {"type": "number", "description": "粗排分 quality × confidence × area"},
+          "card_score": {"type": "number", "description": "五维评分卡加权总分（0~1）"},
+          "frame_count": {"type": "integer", "description": "该缺陷链包含的帧数（含被合并的重复帧）"}
+        }
+      },
+      "DroppedUrlItem": {
+        "type": "object",
+        "description": "被剔除的一条地址（dropped）",
+        "properties": {
+          "url": {"type": "string", "description": "被剔除图片的原始地址"},
+          "name": {"type": "string", "description": "下载后使用的本地文件名"},
+          "reason": {"type": "string", "description": "剔除原因：exact_dup=像素重复；chain_merged(Dxx)=归入缺陷链 Dxx；read_error=图片无法解码；download_error(...)=下载失败（含具体错误）"},
+          "kept_url": {"type": "string", "description": "该图最终归属的保留图地址；下载失败时为空字符串"}
+        }
+      },
+      "FilterUrlsData": {
+        "type": "object",
+        "description": "URL 过滤结果数据",
+        "properties": {
+          "summary": {"$ref": "#/components/schemas/Summary"},
+          "kept": {"type": "array", "items": {"$ref": "#/components/schemas/KeptItem"}, "description": "保留清单（kept）：每处缺陷只留一张代表图，含原地址、类别与评分"},
+          "dropped": {"type": "array", "items": {"$ref": "#/components/schemas/DroppedUrlItem"}, "description": "剔除清单（dropped）：被判为重复帧、归入同一处缺陷、读取或下载失败的地址，kept_url 指回对应的保留图"}
+        }
+      }
+    }
+  }
+}

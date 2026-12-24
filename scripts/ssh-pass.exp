@@ -1,0 +1,27 @@
+#!/usr/bin/expect -f
+# 用密码完成一次 ssh / scp 调用（本机未安装 sshpass 时的兜底，macOS 自带 expect）
+# 用法：SSH_PASS=xxx ./ssh-pass.exp ssh -p 22 user@host 'cmd'
+# 说明：密码只从环境变量读取，不出现在命令行与临时文件里
+set timeout 900
+
+if {![info exists env(SSH_PASS)] || $env(SSH_PASS) eq ""} {
+    puts stderr "SSH_PASS 未设置"
+    exit 2
+}
+if {[llength $argv] < 1} {
+    puts stderr "用法：SSH_PASS=xxx ssh-pass.exp <ssh|scp> [参数...]"
+    exit 2
+}
+
+set prog [lindex $argv 0]
+set args [lrange $argv 1 end]
+
+eval spawn -noecho $prog $args
+expect {
+    -re "(?i)are you sure you want to continue connecting" { send -- "yes\r"; exp_continue }
+    -re "(?i)SUDO:" { send -- "$env(SSH_PASS)\r"; exp_continue }
+    -re "(?i)(password|passphrase).*:" { send -- "$env(SSH_PASS)\r"; exp_continue }
+    eof
+}
+catch wait result
+exit [lindex $result 3]
